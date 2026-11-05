@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { AlertTriangle, ArrowLeft, Loader2 } from "lucide-react"
 import { useRouter } from "next/navigation"
@@ -92,6 +92,44 @@ const leadFormSchema = z.object({
   }
 )
 
+// Every network step of a submit gets a deadline. Supabase calls can stall
+// (auth-token lock after the tab sat in the background, flaky office Wi-Fi)
+// and without this the Create Lead button spins — or sits dead — forever.
+const STEP_TIMEOUT_MS = 20_000
+
+function withTimeout<T>(promise: PromiseLike<T>, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `${what} is taking too long. Check your connection and press Create Lead again — your details are still here.`
+          )
+        ),
+      STEP_TIMEOUT_MS
+    )
+    Promise.resolve(promise).then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      }
+    )
+  })
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  full_name: "Full name",
+  phone: "Phone or email",
+  email: "Email",
+  city: "City",
+  service_line: "Service line",
+  project_size_sqft: "Project size",
+}
+
 type LeadFormValues = z.infer<typeof leadFormSchema>
 type LeadFormInput = z.input<typeof leadFormSchema>
 
@@ -132,7 +170,22 @@ export function LeadForm({ onSuccess, initialValues }: LeadFormProps = {}) {
   const [formError, setFormError] = useState<string | null>(null)
   const [duplicateLead, setDuplicateLead] = useState<DuplicateLeadMatch | null>(null)
   const [pendingLeadData, setPendingLeadData] = useState<CreateLeadInput | null>(null)
-  const [isSubmittingLead, setIsSubmittingLead] = useState(false)
+  // "checking" = session / stage / duplicate look-ups, "saving" = the insert.
+  // The button is disabled and shows progress for both.
+  const [submitPhase, setSubmitPhase] = useState<"idle" | "checking" | "saving">("idle")
+  const isSubmittingLead = submitPhase !== "idle"
+  // Synchronous guard: state updates are async, so a fast double-click could
+  // otherwise start two submits and create the lead twice.
+  const submitLock = useRef(false)
+  // The duplicate warning and errors render at the top of the form, but the
+  // button is at the bottom — scroll them into view or the click looks dead.
+  const alertRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (duplicateLead || formError) {
+      alertRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+    }
+  }, [duplicateLead, formError])
 
   const {
     register,
@@ -186,18 +239,27 @@ export function LeadForm({ onSuccess, initialValues }: LeadFormProps = {}) {
 
   const persistLead = async (data: CreateLeadInput) => {
     setFormError(null)
-    setIsSubmittingLead(true)
+    setSubmitPhase("saving")
 
     try {
-      const lead = await createLead(data)
+      const lead = await withTimeout(createLead(data), "Saving the lead")
       // Known contact in the universe → link it, so it shows "In pipeline"
       // there and is never pulled in a second time.
+      // The lead already exists at this point, so a slow or failed link must
+      // never hold the button or report the create as failed.
       if (duplicateLead?.universe) {
-        const { error: linkError } = await createClient()
-          .from("universe_contacts")
-          .update({ converted_lead_id: lead.id, converted_at: new Date().toISOString(), converted_by: data.created_by })
-          .eq("id", duplicateLead.id)
-        if (linkError) console.error("Universe link failed:", linkError)
+        try {
+          const { error: linkError } = await withTimeout(
+            createClient()
+              .from("universe_contacts")
+              .update({ converted_lead_id: lead.id, converted_at: new Date().toISOString(), converted_by: data.created_by })
+              .eq("id", duplicateLead.id),
+            "Linking the universe contact"
+          )
+          if (linkError) console.error("Universe link failed:", linkError)
+        } catch (linkError) {
+          console.error("Universe link failed:", linkError)
+        }
       }
       // Fire-and-forget initial scoring (don't block navigation on it)
       fetch("/api/leads/score", {
@@ -237,25 +299,40 @@ export function LeadForm({ onSuccess, initialValues }: LeadFormProps = {}) {
       const message =
         error instanceof Error ? error.message : "Unable to create lead right now."
       setFormError(message)
+      toast.error("Lead not created", { description: message })
     } finally {
-      setIsSubmittingLead(false)
+      setSubmitPhase("idle")
+    }
+  }
+
+  // Used by the duplicate banner's Continue button.
+  const confirmCreateAnyway = async () => {
+    if (!pendingLeadData || submitLock.current) return
+    submitLock.current = true
+    try {
+      await persistLead(pendingLeadData)
+    } finally {
+      submitLock.current = false
     }
   }
 
   const onSubmit = async (values: LeadFormValues) => {
+    if (submitLock.current) return
+    submitLock.current = true
     setFormError(null)
     setDuplicateLead(null)
     setPendingLeadData(null)
+    setSubmitPhase("checking")
 
     try {
       // Resolve user from the shared cache (no auth-token lock races)
-      const user = await getCachedUser()
+      const user = await withTimeout(getCachedUser(), "Checking your login")
       if (!user) {
         setFormError("Your session has expired. Please sign in again.")
         return
       }
 
-      const stage = await getStageBySlug("new_lead")
+      const stage = await withTimeout(getStageBySlug("new_lead"), "Loading the pipeline")
       if (!stage) {
         setFormError("The default New Lead stage could not be found.")
         return
@@ -269,10 +346,14 @@ export function LeadForm({ onSuccess, initialValues }: LeadFormProps = {}) {
         assigned_to: user.id,
       }
 
-      const duplicate = await checkDuplicate(values.phone, values.email)
+      const duplicate = await withTimeout(
+        checkDuplicate(values.phone, values.email),
+        "Checking for duplicates"
+      )
       if (duplicate) {
         setDuplicateLead(duplicate)
         setPendingLeadData(leadPayload)
+        toast.warning("Possible duplicate — see the message at the top of the form.")
         return
       }
 
@@ -281,7 +362,18 @@ export function LeadForm({ onSuccess, initialValues }: LeadFormProps = {}) {
       const message =
         error instanceof Error ? error.message : "Unable to validate this lead right now."
       setFormError(message)
+      toast.error("Lead not created", { description: message })
+    } finally {
+      setSubmitPhase((phase) => (phase === "checking" ? "idle" : phase))
+      submitLock.current = false
     }
+  }
+
+  // Validation failed. React Hook Form focuses the first bad field, but on a
+  // long form that can be off-screen — name the fields so nothing looks stuck.
+  const onInvalid = (fieldErrors: Record<string, unknown>) => {
+    const names = Object.keys(fieldErrors).map((key) => FIELD_LABELS[key] ?? key)
+    toast.error(names.length ? `Please fix: ${names.join(", ")}` : "Please fix the highlighted fields.")
   }
 
   return (
@@ -308,9 +400,10 @@ export function LeadForm({ onSuccess, initialValues }: LeadFormProps = {}) {
       ) : null}
 
       <form
-        onSubmit={handleSubmit(onSubmit)}
+        onSubmit={handleSubmit(onSubmit, onInvalid)}
         className={cn("space-y-4 px-4 py-4 md:space-y-6 md:px-6 lg:px-8", onSuccess && "px-0 py-0")}
       >
+        <div ref={alertRef} className="scroll-mt-4" />
         {duplicateSummary ? (
           <div className="rounded-xl border border-[#7C4A15] bg-[#2A1B0D] p-4">
             <div className="flex items-start gap-3">
@@ -342,7 +435,7 @@ export function LeadForm({ onSuccess, initialValues }: LeadFormProps = {}) {
                   ) : null}
                   <button
                     type="button"
-                    onClick={() => pendingLeadData && persistLead(pendingLeadData)}
+                    onClick={confirmCreateAnyway}
                     disabled={!pendingLeadData || isSubmittingLead}
                     className="inline-flex h-10 items-center justify-center rounded-lg bg-[#3B82F6] px-4 text-sm font-medium text-white transition hover:bg-[#2563EB] disabled:cursor-not-allowed disabled:opacity-70"
                   >
@@ -568,7 +661,7 @@ export function LeadForm({ onSuccess, initialValues }: LeadFormProps = {}) {
             {isSubmittingLead ? (
               <>
                 <Loader2 className="mr-2 size-4 animate-spin" />
-                Creating lead...
+                {submitPhase === "checking" ? "Checking duplicates..." : "Creating lead..."}
               </>
             ) : (
               "Create Lead"
