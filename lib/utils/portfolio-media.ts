@@ -28,11 +28,11 @@ export function portfolioMedia(path: string) {
 }
 
 const CLOUDINARY_CLOUD = 'dv9znt7kq'
-const SUPABASE_BASE = 'https://tpfvnerrjhqwipyonngf.supabase.co/storage/v1/object/public'
+const SUPABASE_BASE = 'https://api.hagerstone.com/storage/v1/object/public'
 // Bump CACHE_VERSION whenever a source image is re-uploaded to Supabase, so
 // Cloudinary refetches the new file instead of serving its stale (or negative)
 // cache for the old URL.
-const CACHE_VERSION = '2'
+const CACHE_VERSION = '3'
 
 export function portfolioImage(
   path: string,

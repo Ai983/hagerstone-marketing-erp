@@ -229,7 +229,8 @@ export async function POST(
         variables
       )
       const emailHtml = renderTemplate(message.message_template ?? "", variables)
-      const finalHtml = emailHtml.includes("tpfvnerrjhqwipyonngf") || 
+      const finalHtml = emailHtml.includes("api.hagerstone.com") ||
+                    emailHtml.includes("tpfvnerrjhqwipyonngf") ||
                     emailHtml.includes("unsubscribe_url") ||
                     emailHtml.includes("instagram")
         ? emailHtml

@@ -10,7 +10,7 @@ import { dirname, resolve } from "node:path"
 
 const CLOUDINARY_CLOUD = "dv9znt7kq"
 const SUPABASE_BASE =
-  "https://tpfvnerrjhqwipyonngf.supabase.co/storage/v1/object/public"
+  "https://api.hagerstone.com/storage/v1/object/public"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const DATA_FILE = resolve(__dirname, "..", "lib", "portfolio-data.ts")
