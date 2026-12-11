@@ -644,7 +644,9 @@ All imports use `@/` path alias (maps to project root).
 ## 19. Environment Variables
 
 ```bash
-# Supabase — the "Hub Project" (ref tpfvnerrjhqwipyonngf); app reads the `marketing` schema
+# Supabase — the Hub, self-hosted at https://api.hagerstone.com since 11 Dec 2026; app reads the `marketing` schema.
+# The old Cloud project (ref tpfvnerrjhqwipyonngf) is a BACKUP only. The Supabase MCP/CLI point there, so never change anything
+# through them. Live SQL / edge functions: C:\Users\SE\Desktop\Unified System\vps-migration\AFTER-THE-MOVE.md
 NEXT_PUBLIC_SUPABASE_URL=
 NEXT_PUBLIC_SUPABASE_ANON_KEY=
 SUPABASE_SERVICE_ROLE_KEY=
